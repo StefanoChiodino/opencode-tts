@@ -95,6 +95,8 @@ The default voice is `en-US-AvaNeural`, which is recommended for English. Edge T
 
 **`openai_compatible`**: Uses an OpenAI-compatible `POST /v1/audio/speech` endpoint. Configure `baseURL`, and optionally `apiKey`, `model`, `voice`, and `responseFormat` under `openai_compatible`. The global `voice` setting is used when the endpoint does not define one. Playback uses `afplay`, `ffplay`, or `mpg123` as with the other file-based backend. Raw PCM playback assumes signed 16-bit, 24 kHz, mono audio and requires `ffplay`.
 
+Playback happens on the machine running the OpenCode server, so that machine needs a working audio output device (or a configured system audio route). Remote TUI/Web clients do not receive audio from a server running in a headless container; playback failures are reported as command errors and logged when `debug` is enabled.
+
 For example, to use the `breeze-tts` service published on `ichor-svr`:
 
 ```jsonc

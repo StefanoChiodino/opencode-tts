@@ -315,26 +315,47 @@ async function summarizeText(ctx: PluginContext, directory: string, inputText: s
   return summary
 }
 
+function summarizeOutput(stderr: string) {
+  return stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-2)
+    .join(" ")
+}
+
 async function playAudio(shell: Shell, outputPath: string, extension?: string) {
   if (process.platform === "darwin" && extension !== "pcm") {
-    await shell`/usr/bin/afplay ${outputPath}`.quiet()
+    const result = await shell`/usr/bin/afplay ${outputPath}`.nothrow().quiet()
+    if (result.exitCode !== 0) {
+      logLine("tts.playback.afplay.failed", { outputPath, exitCode: result.exitCode, stderr: summarizeOutput(result.stderr) })
+      throw new Error(`Audio playback failed: afplay exited with code ${result.exitCode}${result.stderr ? `: ${summarizeOutput(result.stderr)}` : ""}`)
+    }
     logLine("tts.playback.afplay.success", { outputPath })
     return
   }
 
-  const ffplay = await shell`which ffplay`.nothrow().quiet()
+  const ffplay = await shell`command -v ffplay`.nothrow().quiet()
   if (ffplay.exitCode === 0) {
-    if (extension === "pcm") {
-      await shell`ffplay -nodisp -autoexit -loglevel quiet -f s16le -ar 24000 -ac 1 ${outputPath}`.quiet()
-    } else {
-      await shell`ffplay -nodisp -autoexit -loglevel quiet ${outputPath}`.quiet()
+    const result = extension === "pcm"
+      ? await shell`ffplay -nodisp -autoexit -loglevel error -f s16le -ar 24000 -ac 1 ${outputPath}`.nothrow().quiet()
+      : await shell`ffplay -nodisp -autoexit -loglevel error ${outputPath}`.nothrow().quiet()
+    if (result.exitCode !== 0 || result.stderr.trim()) {
+      logLine("tts.playback.ffplay.failed", { outputPath, exitCode: result.exitCode, stderr: summarizeOutput(result.stderr) })
+      throw new Error(`Audio playback failed: ffplay could not open an audio output${result.stderr ? `: ${summarizeOutput(result.stderr)}` : ` (exit code ${result.exitCode})`}`)
     }
+    logLine("tts.playback.ffplay.success", { outputPath })
     return
   }
 
-  const mpg123 = await shell`which mpg123`.nothrow().quiet()
+  const mpg123 = await shell`command -v mpg123`.nothrow().quiet()
   if (mpg123.exitCode === 0 && extension !== "pcm") {
-    await shell`mpg123 -q ${outputPath}`.quiet()
+    const result = await shell`mpg123 -q ${outputPath}`.nothrow().quiet()
+    if (result.exitCode !== 0 || result.stderr.trim()) {
+      logLine("tts.playback.mpg123.failed", { outputPath, exitCode: result.exitCode, stderr: summarizeOutput(result.stderr) })
+      throw new Error(`Audio playback failed: mpg123 could not open an audio output${result.stderr ? `: ${summarizeOutput(result.stderr)}` : ` (exit code ${result.exitCode})`}`)
+    }
+    logLine("tts.playback.mpg123.success", { outputPath })
     return
   }
   throw new Error(`No audio player found for ${extension ?? "audio"} output. Install ffplay or mpg123.`)
@@ -396,23 +417,7 @@ async function runTts(shell: Shell, text: string, voice?: string) {
         throw new Error(`edge_tts exited with code ${tts.exitCode}`)
       }
       logLine("tts.edge_tts.generated", { outputPath })
-
-      if (process.platform === "darwin") {
-        await shell`/usr/bin/afplay ${outputPath}`.quiet()
-        logLine("tts.playback.afplay.success", { outputPath })
-        return
-      }
-      const ffplay = await shell`command -v ffplay`.nothrow().quiet()
-      if (ffplay.exitCode === 0) {
-        await shell`ffplay -nodisp -autoexit -loglevel quiet ${outputPath}`.quiet()
-        return
-      }
-      const mpg123 = await shell`command -v mpg123`.nothrow().quiet()
-      if (mpg123.exitCode === 0) {
-        await shell`mpg123 -q ${outputPath}`.quiet()
-        return
-      }
-      throw new Error("No audio player found for edge_tts output. Install `afplay`, `ffplay`, or `mpg123`.")
+      await playAudio(shell, outputPath, "mp3")
     } finally {
       try {
         unlinkSync(outputPath)
@@ -621,20 +626,6 @@ async function speakLatest(ctx: PluginContext, shell: Shell, sessionID: SessionI
   }
 }
 
-async function sendCommandFeedback(ctx: PluginContext, sessionID: SessionID, text: string) {
-  try {
-    await ctx.session.synthetic({
-      sessionID,
-      text,
-      description: "TTS",
-      metadata: { "opencode-tts": true },
-      resume: false,
-    })
-  } catch (error) {
-    logLine("command.feedback.error", serializeUnknown(error))
-  }
-}
-
 function isLocalTTSPluginEntry(entry: unknown) {
   if (typeof entry === "string") {
     return entry === "opencode-tts" || entry.includes("opencode-tts")
@@ -710,48 +701,36 @@ async function executeTTSCommand(ctx: PluginContext, shell: Shell, name: string,
   if (name === "tts-mode-summary") {
     ttsMode = "summary"
     savePluginConfig({ mode: "summary" })
-    await sendCommandFeedback(ctx, input.sessionID, "TTS mode set to summary.")
     return
   }
   if (name === "tts-mode-full") {
     ttsMode = "full"
     savePluginConfig({ mode: "full" })
-    await sendCommandFeedback(ctx, input.sessionID, "TTS mode set to full.")
     return
   }
   if (name === "tts-on") {
     ttsEnabled = true
     savePluginConfig({ enabled: true })
-    await sendCommandFeedback(ctx, input.sessionID, "TTS enabled.")
     return
   }
   if (name === "tts-off") {
     ttsEnabled = false
     savePluginConfig({ enabled: false })
-    await sendCommandFeedback(ctx, input.sessionID, "TTS disabled.")
     return
   }
   if (name === "tts-speak") {
-    if (!text) {
-      await sendCommandFeedback(ctx, input.sessionID, "Usage: /tts-speak <text>")
-      return
-    }
+    if (!text) throw new Error("Usage: /tts-speak <text>")
     await runTts(shell, text)
-    await sendCommandFeedback(ctx, input.sessionID, "Spoke the requested text.")
     return
   }
   if (name === "tts-repeat") {
     const latest = await resolveLatestAssistant(ctx, input.sessionID)
-    if (!latest) {
-      await sendCommandFeedback(ctx, input.sessionID, "No response to repeat.")
-      return
-    }
+    if (!latest) throw new Error("No response to repeat.")
     const sourceModel = latest.message.providerID && latest.message.modelID
       ? { providerID: latest.message.providerID, modelID: latest.message.modelID }
       : await sessionSourceModel(ctx, input.sessionID)
     if (ttsMode === "full") await runTts(shell, latest.text)
     else await summarizeAndSpeak(ctx, shell, ctx.location.directory, latest.text, sourceModel)
-    await sendCommandFeedback(ctx, input.sessionID, "Repeated the last response.")
     return
   }
   if (name === "tts-uninstall") uninstallPlugin()
@@ -816,7 +795,7 @@ export const OpenCodeTTSPlugin = Plugin.define({
               await executeTTSCommand(ctx, shell, command.name, input)
             } catch (error) {
               logLine("command.error", { command: command.name, error: serializeUnknown(error) })
-              await sendCommandFeedback(ctx, input.sessionID, `TTS error: ${error instanceof Error ? error.message : String(error)}`)
+              throw error instanceof Error ? error : new Error(String(error))
             }
           },
         })
