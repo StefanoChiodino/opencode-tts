@@ -3,6 +3,9 @@ import type { AssistantMessage, Message, Part } from "@opencode-ai/sdk"
 import os from "node:os"
 import path from "node:path"
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { writeFile } from "node:fs/promises"
+import { requestSpeech } from "./openai-compatible.js"
+import { stripJsonComments } from "./config.js"
 
 type SummaryModel = {
   providerID: string
@@ -26,8 +29,15 @@ type TTSPluginConfig = {
   enabled?: boolean
   mode?: "full" | "summary"
   debug?: boolean
-  backend?: "edge_tts" | "say"
+  backend?: "edge_tts" | "openai_compatible" | "say"
   voice?: string
+  openai_compatible?: {
+    baseURL?: string
+    apiKey?: string
+    model?: string
+    voice?: string
+    responseFormat?: "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm"
+  }
   summaryLength?: string
   summaryProvider?: string
   summaryModel?: string
@@ -76,10 +86,6 @@ function stripThinkingTags(value: string) {
 
 function sanitizeForSpeech(value: string) {
   return normalizeText(stripThinkingTags(value))
-}
-
-function stripJsonComments(value: string) {
-  return value.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")
 }
 
 function unwrapData<T>(value: MaybeData<T>): T {
@@ -371,6 +377,32 @@ async function summarizeText(
   return summary
 }
 
+async function playAudio(shell: Parameters<Plugin>[0]["$"], outputPath: string, extension?: string) {
+  if (process.platform === "darwin" && extension !== "pcm") {
+    await shell`/usr/bin/afplay ${outputPath}`.quiet()
+    logLine("tts.playback.afplay.success", { outputPath })
+    return
+  }
+
+  const ffplay = await shell`which ffplay`.nothrow().quiet()
+  if (ffplay.exitCode === 0) {
+    if (extension === "pcm") {
+      await shell`ffplay -nodisp -autoexit -loglevel quiet -f s16le -ar 24000 -ac 1 ${outputPath}`.quiet()
+    } else {
+      await shell`ffplay -nodisp -autoexit -loglevel quiet ${outputPath}`.quiet()
+    }
+    return
+  }
+
+  const mpg123 = await shell`which mpg123`.nothrow().quiet()
+  if (mpg123.exitCode === 0 && extension !== "pcm") {
+    await shell`mpg123 -q ${outputPath}`.quiet()
+    return
+  }
+
+  throw new Error(`No audio player found for ${extension ?? "audio"} output. Install ffplay${extension === "pcm" || !extension ? " or mpg123" : ""}.`)
+}
+
 async function runTts(
   shell: Parameters<Plugin>[0]["$"],
   text: string,
@@ -382,6 +414,36 @@ async function runTts(
   const config = getPluginConfig()
 
   const backend = config.backend ?? "edge_tts"
+
+  if (backend === "openai_compatible") {
+    const endpoint = config.openai_compatible
+    if (!endpoint?.baseURL) {
+      throw new Error("Set openai_compatible.baseURL when using the openai_compatible backend")
+    }
+
+    const result = await requestSpeech(normalized, voice ?? endpoint.voice ?? config.voice, { ...endpoint, baseURL: endpoint.baseURL })
+    const outputPath = path.join(
+      os.tmpdir(),
+      `opencode-tts-${Date.now()}-${Math.random().toString(36).slice(2)}.${result.extension}`,
+    )
+
+    try {
+      await writeFile(outputPath, result.audio)
+      logLine("tts.openai_compatible.generated", {
+        baseURL: endpoint.baseURL,
+        contentType: result.contentType,
+        outputPath,
+      })
+      await playAudio(shell, outputPath, result.extension)
+    } finally {
+      try {
+        unlinkSync(outputPath)
+      } catch {
+        // Ignore cleanup failures for temp audio files.
+      }
+    }
+    return
+  }
 
   if (backend === "edge_tts") {
     const command = await resolveEdgeTtsCommand(shell, config.edge_tts?.command)

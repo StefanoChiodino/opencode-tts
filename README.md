@@ -10,7 +10,7 @@ The plugin listens for session idle events and automatically:
 
 1. Captures the latest assistant message
 2. Either summarizes it (default) or uses the full text (configurable)
-3. Converts it to speech using a local TTS engine
+3. Converts it to speech using a local TTS engine or an OpenAI-compatible TTS endpoint
 
 ## Install
 
@@ -58,8 +58,15 @@ Plugin settings live in `~/.config/opencode/plugins/opencode-tts.jsonc`:
   "enabled": true,          // false to disable TTS — persisted across sessions
   "mode": "summary",        // "summary" | "full" — persisted across sessions
   "debug": false,
-  "backend": "edge_tts",    // "edge_tts" | "say"
+  "backend": "edge_tts",    // "edge_tts" | "openai_compatible" | "say"
   "voice": "...",           // voice override for the active backend
+  "openai_compatible": {
+    "baseURL": "http://localhost:8000", // server root or a URL ending in /v1
+    "apiKey": "...",          // optional; omit for servers without authentication
+    "model": "...",           // optional model ID
+    "voice": "...",           // optional endpoint-specific voice
+    "responseFormat": "mp3"   // "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm"
+  },
   "summaryLength": "2 sentences", // free-text length hint passed to the LLM (e.g. "30 words", "3 short sentences")
   "summaryProvider": "...", // provider ID for the summary model
   "summaryModel": "...",    // model ID for the summary model
@@ -88,6 +95,22 @@ The plugin resolves the model for summary generation in this order:
 
 The default voice is `en-US-AvaNeural`, which is recommended for English. Edge TTS supports a wide range of languages and locales — you can use any multilingual voice (e.g. `en-US-AvaMultilingualNeural`) or switch to a completely different language (e.g. `it-IT-ElsaNeural` for Italian, `fr-FR-DeniseNeural` for French). Run `edge-tts --list-voices` to see all available voices.
 
+**`openai_compatible`**: Uses an OpenAI-compatible `POST /v1/audio/speech` endpoint. Configure `baseURL`, and optionally `apiKey`, `model`, `voice`, and `responseFormat` under `openai_compatible`. The global `voice` setting is used when the endpoint does not define one. Playback uses `afplay`, `ffplay`, or `mpg123` as with the other file-based backend. Raw PCM playback assumes signed 16-bit, 24 kHz, mono audio and requires `ffplay`.
+
+For example, to use the `breeze-tts` service published on `ichor-svr`:
+
+```jsonc
+{
+  "backend": "openai_compatible",
+  "openai_compatible": {
+    "baseURL": "http://ichor-svr:8005",
+    "model": "breeze-tts-2",
+    "voice": "narrator-male",
+    "responseFormat": "mp3"
+  }
+}
+```
+
 **`say`**: Uses macOS `say` or Linux `spd-say`/`espeak`. No install needed.
 
 To use a custom edge-tts executable:
@@ -106,6 +129,8 @@ Build:
 
 ```bash
 npm install
+npm test
+npm run typecheck
 npm run build
 ```
 

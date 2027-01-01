@@ -13,6 +13,7 @@
   "scripts": {
     "build": "node build.mjs",
     "prepare": "node build.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [
