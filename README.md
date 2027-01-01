@@ -14,17 +14,12 @@ The plugin listens for session idle events and automatically:
 
 ## Install
 
-Tell OpenCode:
-
-```text
-Install plugin opencode-tts
-```
-
-Or add to your OpenCode config (`~/.config/opencode/opencode.json`):
+Add the plugin to the OpenCode V2 `plugins` array in your OpenCode config (`~/.config/opencode/opencode.json` or `opencode.jsonc`):
 
 ```json
 {
-  "plugin": ["opencode-tts"]
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-tts"]
 }
 ```
 
@@ -85,9 +80,12 @@ The plugin auto-installs `edge-tts` into a managed Python venv at `~/.config/ope
 The plugin resolves the model for summary generation in this order:
 
 1. `summaryProvider` + `summaryModel` from the plugin config
-2. `small_model` from your OpenCode config
-3. The same model that produced the assistant response
-4. Text fallback: first 40 words of the raw response
+2. The model that produced the assistant response
+3. The OpenCode default model
+4. `small_model` / `model` from your OpenCode config (legacy fallback)
+5. Text fallback: first 40 words of the raw response
+
+Summary generation uses OpenCode's model API, so provider credentials and settings stay managed by OpenCode.
 
 ## TTS backends
 
@@ -134,10 +132,10 @@ npm run typecheck
 npm run build
 ```
 
-Checkout and point to local plugin:
+Checkout and point to the local plugin directory (OpenCode V2 uses `plugins`):
 
 ```json
 {
-  "plugin": ["file:///path/to/opencode-tts/dist/index.js"]
+  "plugins": ["file:///path/to/opencode-tts"]
 }
 ```

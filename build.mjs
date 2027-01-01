@@ -8,5 +8,5 @@ await build({
   platform: "node",
   target: "node22",
   sourcemap: true,
-  external: ["@opencode-ai/plugin", "@opencode-ai/sdk"],
+  external: ["@opencode/plugin"],
 })
