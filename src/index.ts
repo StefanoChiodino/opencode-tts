@@ -1,13 +1,13 @@
 import { Plugin } from "@opencode/plugin"
-import { randomBytes } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile, writeFile } from "node:fs/promises"
 import { requestSpeech } from "./openai-compatible.ts"
 import { stripJsonComments } from "./config.ts"
-import { acquireRemotePlayback, parseRemotePlaybackConfig, type RemotePlaybackHandle } from "./remote-playback.ts"
+import { TtsRpc } from "./rpc.ts"
 import { createShell, type Shell } from "./shell.ts"
+import { createWebPlaybackPublisher, type WebPlaybackPublisher } from "./web-playback.ts"
 
 type PluginContext = Plugin.Context
 type GenerateTextInput = Parameters<PluginContext["experimental"]["generate"]["text"]>[0]
@@ -35,12 +35,6 @@ type TTSPluginConfig = {
   debug?: boolean
   backend?: "edge_tts" | "openai_compatible" | "say"
   playback?: "local" | "remote"
-  remotePlayback?: {
-    host?: string
-    port?: number
-    token?: string
-    publicURL?: string
-  }
   voice?: string
   openai_compatible?: {
     baseURL?: string
@@ -150,63 +144,6 @@ function getPluginConfig() {
   const diskConfig = loadPluginConfigFromDisk()
   if (Object.keys(diskConfig).length > 0) currentPluginConfig = diskConfig
   return currentPluginConfig
-}
-
-function ensureRemotePlaybackToken(config: TTSPluginConfig) {
-  if (config.playback !== "remote") return config
-  if (config.remotePlayback?.token !== undefined) return config
-  const token = randomBytes(24).toString("base64url")
-  const remotePlayback = { ...config.remotePlayback, token }
-  const updated = { ...config, remotePlayback }
-  setPluginConfig(updated)
-  savePluginConfig({ remotePlayback })
-  return updated
-}
-
-type RemotePlaybackManager = {
-  acquire(config: TTSPluginConfig): Promise<RemotePlaybackHandle | undefined>
-  publish(config: TTSPluginConfig, audio: Uint8Array, extension: string, contentType?: string): Promise<void>
-  close(): Promise<void>
-}
-
-function createRemotePlaybackManager(): RemotePlaybackManager {
-  const handles = new Map<string, RemotePlaybackHandle>()
-  const acquire = async (config: TTSPluginConfig) => {
-    if (config.playback !== "remote") return undefined
-    const ensured = ensureRemotePlaybackToken(config)
-    const remote = parseRemotePlaybackConfig(ensured.remotePlayback)
-    const key = [remote.host ?? "", remote.port ?? "", remote.token ?? "", remote.publicURL ?? ""].join("\0")
-    const existing = handles.get(key)
-    if (existing) return existing
-    const handle = await acquireRemotePlayback(remote)
-    handles.set(key, handle)
-    if (handle.listenError) {
-      logLine("remote_playback.listen.error", { error: handle.listenError.message })
-    } else {
-      logLine("remote_playback.ready", { url: handle.url })
-    }
-    return handle
-  }
-  return {
-    acquire,
-    async publish(config, audio, extension, contentType) {
-      const handle = await acquire(config)
-      if (!handle) throw new Error("Remote playback is not enabled")
-      const clip = await handle.publish(audio, extension, contentType)
-      logLine("remote_playback.published", {
-        seq: clip.seq,
-        extension,
-        size: audio.byteLength,
-        delivered: clip.delivered,
-      })
-      if (clip.delivered === 0) logLine("remote_playback.no_subscribers", { seq: clip.seq })
-    },
-    async close() {
-      const active = [...handles.values()]
-      handles.clear()
-      await Promise.all(active.map((handle) => handle.close()))
-    },
-  }
 }
 
 async function findPython(shell: Shell): Promise<string | undefined> {
@@ -429,14 +366,14 @@ async function playAudio(shell: Shell, outputPath: string, extension?: string) {
 
 async function outputAudio(
   shell: Shell,
-  remote: RemotePlaybackManager,
+  publisher: WebPlaybackPublisher,
   config: TTSPluginConfig,
   audio: Uint8Array,
   extension: string,
-  contentType?: string,
 ) {
   if (config.playback === "remote") {
-    await remote.publish(config, audio, extension, contentType)
+    const seq = await publisher.publish(audio, extension)
+    logLine("web_playback.published", { seq, extension, size: audio.byteLength })
     return
   }
   const outputPath = path.join(
@@ -455,7 +392,7 @@ async function outputAudio(
   }
 }
 
-async function runTts(shell: Shell, remote: RemotePlaybackManager, text: string, voice?: string) {
+async function runTts(shell: Shell, publisher: WebPlaybackPublisher, text: string, voice?: string) {
   const normalized = sanitizeForSpeech(text)
   if (!normalized) return
   const config = getPluginConfig()
@@ -475,7 +412,7 @@ async function runTts(shell: Shell, remote: RemotePlaybackManager, text: string,
       contentType: result.contentType,
       size: result.audio.byteLength,
     })
-    await outputAudio(shell, remote, config, result.audio, result.extension, result.contentType)
+    await outputAudio(shell, publisher, config, result.audio, result.extension)
     return
   }
 
@@ -500,7 +437,8 @@ async function runTts(shell: Shell, remote: RemotePlaybackManager, text: string,
       logLine("tts.edge_tts.generated", { outputPath })
       if (config.playback === "remote") {
         const audio = new Uint8Array(await readFile(outputPath))
-        await remote.publish(config, audio, "mp3", "audio/mpeg")
+        const seq = await publisher.publish(audio, "mp3")
+        logLine("web_playback.published", { seq, extension: "mp3", size: audio.byteLength })
       } else {
         await playAudio(shell, outputPath, "mp3")
       }
@@ -543,7 +481,7 @@ async function runTts(shell: Shell, remote: RemotePlaybackManager, text: string,
 async function summarizeAndSpeak(
   ctx: PluginContext,
   shell: Shell,
-  remote: RemotePlaybackManager,
+  publisher: WebPlaybackPublisher,
   directory: string,
   text: string,
   sourceModel?: SummaryModel,
@@ -560,7 +498,7 @@ async function summarizeAndSpeak(
       summary,
     })
   }
-  await runTts(shell, remote, summary, voice)
+  await runTts(shell, publisher, summary, voice)
   return summary
 }
 
@@ -667,7 +605,7 @@ async function sessionSourceModel(ctx: PluginContext, sessionID: SessionID): Pro
   }
 }
 
-async function speakLatest(ctx: PluginContext, shell: Shell, remote: RemotePlaybackManager, sessionID: SessionID) {
+async function speakLatest(ctx: PluginContext, shell: Shell, publisher: WebPlaybackPublisher, sessionID: SessionID) {
   const config = getPluginConfig()
   ttsEnabled = config.enabled !== false
   ttsMode = config.mode ?? "summary"
@@ -686,10 +624,10 @@ async function speakLatest(ctx: PluginContext, shell: Shell, remote: RemotePlayb
       : await sessionSourceModel(ctx, sessionID)
     let summary: string
     if (ttsMode === "full") {
-      await runTts(shell, remote, latest.text)
+      await runTts(shell, publisher, latest.text)
       summary = latest.text
     } else {
-      summary = await summarizeAndSpeak(ctx, shell, remote, ctx.location.directory, latest.text, sourceModel)
+      summary = await summarizeAndSpeak(ctx, shell, publisher, ctx.location.directory, latest.text, sourceModel)
     }
     spokenAssistantMessages.add(latest.message.messageID)
     if (getPluginConfig().debug) console.log(`[opencode-tts] ${summary}`)
@@ -784,7 +722,7 @@ function uninstallPlugin() {
   console.log("[opencode-tts] Plugin files removed. Reload OpenCode to finish uninstalling.")
 }
 
-async function executeTTSCommand(ctx: PluginContext, shell: Shell, remote: RemotePlaybackManager, name: string, input: CommandInvocation) {
+async function executeTTSCommand(ctx: PluginContext, shell: Shell, publisher: WebPlaybackPublisher, name: string, input: CommandInvocation) {
   const config = getPluginConfig()
   ttsMode = config.mode ?? "summary"
   ttsEnabled = config.enabled !== false
@@ -811,7 +749,7 @@ async function executeTTSCommand(ctx: PluginContext, shell: Shell, remote: Remot
   }
   if (name === "tts-speak") {
     if (!text) throw new Error("Usage: /tts-speak <text>")
-    await runTts(shell, remote, text)
+    await runTts(shell, publisher, text)
     return
   }
   if (name === "tts-repeat") {
@@ -820,8 +758,8 @@ async function executeTTSCommand(ctx: PluginContext, shell: Shell, remote: Remot
     const sourceModel = latest.message.providerID && latest.message.modelID
       ? { providerID: latest.message.providerID, modelID: latest.message.modelID }
       : await sessionSourceModel(ctx, input.sessionID)
-    if (ttsMode === "full") await runTts(shell, remote, latest.text)
-    else await summarizeAndSpeak(ctx, shell, remote, ctx.location.directory, latest.text, sourceModel)
+    if (ttsMode === "full") await runTts(shell, publisher, latest.text)
+    else await summarizeAndSpeak(ctx, shell, publisher, ctx.location.directory, latest.text, sourceModel)
     return
   }
   if (name === "tts-uninstall") uninstallPlugin()
@@ -874,16 +812,13 @@ export const OpenCodeTTSPlugin = Plugin.define({
     ttsEnabled = initialConfig.enabled !== false
     const shell = createShell(ctx.location.directory)
     const controller = new AbortController()
-    const remote = createRemotePlaybackManager()
-    if (initialConfig.playback === "remote") {
-      try {
-        await remote.acquire(initialConfig)
-      } catch (error) {
-        logLine("remote_playback.start.error", serializeUnknown(error))
-      }
-    }
-
     const registrations: Array<{ readonly dispose: () => Promise<void> }> = []
+    const rpcRegistration = await ctx.rpc.register(TtsRpc, {
+      ping: async () => ({ ok: true }),
+    })
+    registrations.push(rpcRegistration)
+    const publisher = createWebPlaybackPublisher((data) => rpcRegistration.events.emit("clip", data))
+
     registrations.push(await ctx.command.transform((editor) => {
       for (const command of TTS_COMMANDS) {
         editor.add({
@@ -891,7 +826,7 @@ export const OpenCodeTTSPlugin = Plugin.define({
           description: command.description,
           execute: async (input) => {
             try {
-              await executeTTSCommand(ctx, shell, remote, command.name, input)
+              await executeTTSCommand(ctx, shell, publisher, command.name, input)
             } catch (error) {
               logLine("command.error", { command: command.name, error: serializeUnknown(error) })
               throw error instanceof Error ? error : new Error(String(error))
@@ -902,7 +837,7 @@ export const OpenCodeTTSPlugin = Plugin.define({
     }))
 
     registrations.push(await ctx.session.hook("experimental.idle", async ({ sessionID }) => {
-      await speakLatest(ctx, shell, remote, sessionID)
+      await speakLatest(ctx, shell, publisher, sessionID)
     }))
 
 
@@ -912,7 +847,6 @@ export const OpenCodeTTSPlugin = Plugin.define({
     return async () => {
       controller.abort()
       await Promise.all(registrations.map((registration) => registration.dispose()))
-      await remote.close()
     }
   },
 })

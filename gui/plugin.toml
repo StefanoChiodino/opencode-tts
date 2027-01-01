@@ -1,0 +1,7 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "opencode-tts"
+name = "OpenCode TTS"
+version = "2.0.0"
+contract = "1.22"
+description = "Plays OpenCode TTS audio clips in the OpenCode web client"
+entry = "init.js"

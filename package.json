@@ -5,10 +5,12 @@
   "type": "module",
   "main": "dist/index.js",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
-    "dist"
+    "dist",
+    "gui"
   ],
   "scripts": {
     "build": "node build.mjs",
