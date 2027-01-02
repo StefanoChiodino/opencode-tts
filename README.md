@@ -46,7 +46,7 @@ Mode and status changes persist across sessions.
 
 ## Configuration
 
-Plugin settings live in `~/.config/opencode/opencode-tts.jsonc` (legacy `~/.config/opencode/plugins/opencode-tts.jsonc` is still read if the new file does not exist). In the OpenCode web client, open **Settings → OpenCode TTS** to edit and save these values through a form. Enable the **OpenCode TTS** GUI plugin in the trust prompt the first time it appears.
+Plugin settings live in `~/.config/opencode/opencode-tts.jsonc` (legacy `~/.config/opencode/plugins/opencode-tts.jsonc` is still read if the new file does not exist). In the OpenCode web client, open **Settings → TTS** to edit and save these values through a form. Enable the **OpenCode TTS** GUI plugin in the trust prompt the first time it appears.
 
 The config file supports comments and has these options:
 
@@ -76,7 +76,7 @@ The config file supports comments and has these options:
 }
 ```
 
-In the OpenCode web client, open **Settings → OpenCode TTS** to edit these values in a form and save them to `~/.config/opencode/opencode-tts.jsonc`.
+In the OpenCode web client, open **Settings → TTS** to edit these values in a form and save them to `~/.config/opencode/opencode-tts.jsonc`.
 
 The plugin auto-installs `edge-tts` into a managed Python venv at `~/.config/opencode/tts-venv` on first use.
 

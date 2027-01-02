@@ -451,7 +451,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddSettingsPage({
     id: "opencode-tts",
     icon: "waveform",
-    title: "OpenCode TTS",
+    title: "TTS",
     description: "Configure speech playback, backends, and summaries.",
     entries: SETTINGS_ENTRIES,
     render: () => renderSettingsPage(),
