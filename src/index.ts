@@ -74,6 +74,7 @@ const DEFAULT_EDGE_TTS_VOICE = "en-US-AvaNeural"
 const DEFAULT_EDGE_TTS_RATE = "+25%"
 const DEFAULT_EDGE_TTS_VOLUME = "+0%"
 const PLUGIN_CONFIG_PATHS = [
+  path.join(OPENCODE_DIR, "opencode-tts.jsonc"),
   path.join(OPENCODE_DIR, "plugins", "opencode-tts.jsonc"),
   path.join(OPENCODE_DIR, "plugin", "opencode-tts.jsonc"),
 ]
@@ -127,14 +128,17 @@ function setPluginConfig(config?: TTSPluginConfig) {
   currentPluginConfig = normalizePluginConfig(config)
 }
 
+function writePluginConfigFile(config: TTSPluginConfig) {
+  const configPath = PLUGIN_CONFIG_PATHS[0]
+  mkdirSync(path.dirname(configPath), { recursive: true })
+  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8")
+}
+
 function savePluginConfig(patch: Partial<TTSPluginConfig>) {
   const updated = { ...currentPluginConfig, ...patch }
   setPluginConfig(updated)
   try {
-    const configPath = PLUGIN_CONFIG_PATHS[0]
-    const dir = path.dirname(configPath)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(configPath, JSON.stringify(updated, null, 2), "utf8")
+    writePluginConfigFile(updated)
   } catch (err) {
     logLine("savePluginConfig.error", serializeUnknown(err))
   }
@@ -144,6 +148,18 @@ function getPluginConfig() {
   const diskConfig = loadPluginConfigFromDisk()
   if (Object.keys(diskConfig).length > 0) currentPluginConfig = diskConfig
   return currentPluginConfig
+}
+
+function replacePluginConfig(config: TTSPluginConfig) {
+  const updated = normalizePluginConfig(config)
+  try {
+    writePluginConfigFile(updated)
+  } catch (err) {
+    logLine("replacePluginConfig.error", serializeUnknown(err))
+    throw err
+  }
+  setPluginConfig(updated)
+  return updated
 }
 
 async function findPython(shell: Shell): Promise<string | undefined> {
@@ -691,6 +707,7 @@ function removePluginConfigEntries() {
 
 function uninstallPlugin() {
   const filesToRemove = [
+    path.join(OPENCODE_DIR, "opencode-tts.jsonc"),
     ...["plugin", "plugins"].flatMap((directory) => [
       path.join(OPENCODE_DIR, directory, "opencode-tts.js"),
       path.join(OPENCODE_DIR, directory, "opencode-tts.js.map"),
@@ -815,6 +832,14 @@ export const OpenCodeTTSPlugin = Plugin.define({
     const registrations: Array<{ readonly dispose: () => Promise<void> }> = []
     const rpcRegistration = await ctx.rpc.register(TtsRpc, {
       ping: async () => ({ ok: true }),
+      getConfig: async () => ({ config: getPluginConfig() }),
+      updateConfig: async (input) => {
+        const config = (input as { config: TTSPluginConfig }).config
+        if (config.backend === "openai_compatible" && !config.openai_compatible?.baseURL) {
+          throw new Error("Set openai_compatible.baseURL when using the openai_compatible backend")
+        }
+        return { config: replacePluginConfig(config) }
+      },
     })
     registrations.push(rpcRegistration)
     const publisher = createWebPlaybackPublisher((data) => rpcRegistration.events.emit("clip", data))

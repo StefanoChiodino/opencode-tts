@@ -59,9 +59,11 @@ test("includes the server auth token when the server has a password", async () =
   }
 })
 
-test("defines the OpenCode TTS RPC contract for browser playback", async () => {
+test("defines the OpenCode TTS RPC contract for browser playback and settings", async () => {
   const { TtsRpc } = await import("../src/rpc.ts")
   assert.equal(TtsRpc.id, "opencode-tts")
   assert.ok(TtsRpc.methods.ping)
+  assert.ok(TtsRpc.methods.getConfig)
+  assert.ok(TtsRpc.methods.updateConfig)
   assert.ok(TtsRpc.events.clip)
 })
