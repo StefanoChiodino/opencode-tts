@@ -10,21 +10,16 @@ The plugin listens for session idle events and automatically:
 
 1. Captures the latest assistant message
 2. Either summarizes it (default) or uses the full text (configurable)
-3. Converts it to speech using a local TTS engine
+3. Converts it to speech using a local TTS engine or an OpenAI-compatible TTS endpoint
 
 ## Install
 
-Tell OpenCode:
-
-```text
-Install plugin opencode-tts
-```
-
-Or add to your OpenCode config (`~/.config/opencode/opencode.json`):
+Add the plugin to the OpenCode V2 `plugins` array in your OpenCode config (`~/.config/opencode/opencode.json` or `opencode.jsonc`):
 
 ```json
 {
-  "plugin": ["opencode-tts"]
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-tts"]
 }
 ```
 
@@ -51,15 +46,25 @@ Mode and status changes persist across sessions.
 
 ## Configuration
 
-Plugin settings live in `~/.config/opencode/plugins/opencode-tts.jsonc`:
+Plugin settings live in `~/.config/opencode/opencode-tts.jsonc` (legacy `~/.config/opencode/plugins/opencode-tts.jsonc` is still read if the new file does not exist). In the OpenCode web client, open **Settings → TTS** to edit and save these values through a form. Enable the **OpenCode TTS** GUI plugin in the trust prompt the first time it appears.
+
+The config file supports comments and has these options:
 
 ```jsonc
 {
   "enabled": true,          // false to disable TTS — persisted across sessions
   "mode": "summary",        // "summary" | "full" — persisted across sessions
   "debug": false,
-  "backend": "edge_tts",    // "edge_tts" | "say"
+  "backend": "edge_tts",    // "edge_tts" | "openai_compatible" | "say"
+  "playback": "local",      // "local" (server host) | "remote" (OpenCode web client)
   "voice": "...",           // voice override for the active backend
+  "openai_compatible": {
+    "baseURL": "http://localhost:8000", // server root or a URL ending in /v1
+    "apiKey": "...",          // optional; omit for servers without authentication
+    "model": "...",           // optional model ID
+    "voice": "...",           // optional endpoint-specific voice
+    "responseFormat": "mp3"   // "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm"
+  },
   "summaryLength": "2 sentences", // free-text length hint passed to the LLM (e.g. "30 words", "3 short sentences")
   "summaryProvider": "...", // provider ID for the summary model
   "summaryModel": "...",    // model ID for the summary model
@@ -71,6 +76,8 @@ Plugin settings live in `~/.config/opencode/plugins/opencode-tts.jsonc`:
 }
 ```
 
+In the OpenCode web client, open **Settings → TTS** to edit these values in a form and save them to `~/.config/opencode/opencode-tts.jsonc`.
+
 The plugin auto-installs `edge-tts` into a managed Python venv at `~/.config/opencode/tts-venv` on first use.
 
 ### Summary model
@@ -78,15 +85,65 @@ The plugin auto-installs `edge-tts` into a managed Python venv at `~/.config/ope
 The plugin resolves the model for summary generation in this order:
 
 1. `summaryProvider` + `summaryModel` from the plugin config
-2. `small_model` from your OpenCode config
-3. The same model that produced the assistant response
-4. Text fallback: first 40 words of the raw response
+2. The model that produced the assistant response
+3. The OpenCode default model
+4. `small_model` / `model` from your OpenCode config (legacy fallback)
+5. Text fallback: first 40 words of the raw response
+
+Summary generation uses OpenCode's model API, so provider credentials and settings stay managed by OpenCode.
+
+## Web client playback
+
+By default (`"playback": "local"`), audio is played on the machine running the OpenCode server with `afplay`, `ffplay`, or `mpg123`. That requires a working audio output device there.
+
+When OpenCode runs on a headless server (for example an SSH or Tailscale host) and you use the OpenCode web client, set `"playback": "remote"` instead:
+
+```jsonc
+{
+  "backend": "openai_compatible",
+  "playback": "remote",
+  "openai_compatible": {
+    "baseURL": "http://ichor-svr:8005",
+    "model": "breeze-tts-2",
+    "voice": "narrator-male",
+    "responseFormat": "mp3"
+  }
+}
+```
+
+In remote mode the plugin generates the audio as usual and publishes each clip through OpenCode's event stream to its bundled GUI plugin. The clip plays directly inside the OpenCode web client — no separate receiver tab, port, or token configuration is needed. The plugin also writes temporary audio files under the system temp directory and serves them through OpenCode's authenticated same-origin file API; old files are cleaned up automatically.
+
+The first time the web client sees the GUI plugin, approve **OpenCode TTS** in the plugin trust prompt. After that, clips play automatically; if your browser requires a gesture before allowing audio, interact with the page once (for example send a prompt or run `/tts-speak`).
+
+Notes:
+
+- If the plugin was already installed before the GUI part was added, restart the OpenCode server once so it discovers the new `./gui-experimental` entry.
+- Remote playback targets the OpenCode web client. TUI sessions on a remote server do not receive these clips; use `"playback": "local"` on a machine with audio output if you want server-side playback.
+- The `say` backend synthesizes directly on the server host and cannot be used with `"playback": "remote"`. Use `edge_tts` or `openai_compatible` instead.
 
 ## TTS backends
 
 **`edge_tts`** (default): Uses Microsoft Edge's neural TTS. Auto-installed. Requires an audio player: `afplay` (macOS built-in), `ffplay`, or `mpg123`.
 
 The default voice is `en-US-AvaNeural`, which is recommended for English. Edge TTS supports a wide range of languages and locales — you can use any multilingual voice (e.g. `en-US-AvaMultilingualNeural`) or switch to a completely different language (e.g. `it-IT-ElsaNeural` for Italian, `fr-FR-DeniseNeural` for French). Run `edge-tts --list-voices` to see all available voices.
+
+**`openai_compatible`**: Uses an OpenAI-compatible `POST /v1/audio/speech` endpoint. Configure `baseURL`, and optionally `apiKey`, `model`, `voice`, and `responseFormat` under `openai_compatible`. The global `voice` setting is used when the endpoint does not define one. Playback uses `afplay`, `ffplay`, or `mpg123` as with the other file-based backend. Raw PCM playback assumes signed 16-bit, 24 kHz, mono audio and requires `ffplay`.
+
+Playback happens on the machine running the OpenCode server with the default `"playback": "local"`, so that machine needs a working audio output device (or a configured system audio route). Remote clients do not receive audio in local mode; use [`"playback": "remote"`](#web-client-playback) to play audio inside the OpenCode web client. Playback failures are reported as command errors and logged when `debug` is enabled.
+
+For example, to use the `breeze-tts` service published on `ichor-svr`:
+
+```jsonc
+{
+  "backend": "openai_compatible",
+  "openai_compatible": {
+    "baseURL": "http://ichor-svr:8005",
+    "model": "breeze-tts-2",
+    "voice": "narrator-male",
+    "responseFormat": "mp3"
+  }
+}
+```
 
 **`say`**: Uses macOS `say` or Linux `spd-say`/`espeak`. No install needed.
 
@@ -106,13 +163,15 @@ Build:
 
 ```bash
 npm install
+npm test
+npm run typecheck
 npm run build
 ```
 
-Checkout and point to local plugin:
+Checkout and point to the local plugin directory (OpenCode V2 uses `plugins`):
 
 ```json
 {
-  "plugin": ["file:///path/to/opencode-tts/dist/index.js"]
+  "plugins": ["file:///path/to/opencode-tts"]
 }
 ```

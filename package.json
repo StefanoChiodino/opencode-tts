@@ -5,14 +5,17 @@
   "type": "module",
   "main": "dist/index.js",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
-    "dist"
+    "dist",
+    "gui"
   ],
   "scripts": {
     "build": "node build.mjs",
     "prepare": "node build.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [
@@ -24,7 +27,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@opencode-ai/plugin": "^1.2.27",
+    "@opencode/plugin": "^2.7.0",
     "esbuild": "^0.25.2"
   },
   "devDependencies": {
